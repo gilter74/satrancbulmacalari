@@ -22,6 +22,10 @@ body.student-pending #studentWaitingPanel{display:block!important}
 body.student-report-locked main.wrap > section:not(#reportLockPanel){display:none!important}
 #reportLockPanel{display:none}
 body.student-report-locked #reportLockPanel{display:block!important}
+body.student-payment-frozen main.wrap > section:not(#paymentFreezePanel){display:none!important}
+#paymentFreezePanel{display:none}
+body.student-payment-frozen #paymentFreezePanel{display:block!important}
+body.student-payment-frozen #studentMenu{display:none!important}
 /* Admin tools are never shown to student accounts. */
 body:not(.is-admin) #adminPanel, body:not(.is-admin) #adminLogin, body:not(.is-admin) #resetAll{display:none!important}
 header{background:linear-gradient(120deg,#10233d,#244f83);color:#fff;padding:28px 18px}
@@ -166,6 +170,15 @@ body.auth-ready main.wrap>section.student-view.student-view-active{display:block
   <button id="send30DayWhatsApp" type="button">📲 ÖĞRETMENİNE WHATSAPP’TAN GÖNDER</button>
  </div>
  <p class="small">PDF hazırlandıktan sonra yazdırma penceresinde “PDF olarak kaydet” seçeneğini seç. Ardından WhatsApp'ta PDF dosyasını ekleyip gönder.</p>
+</section>
+
+<section id="paymentFreezePanel" class="panel" aria-live="assertive" style="border:4px solid #b42318;background:#fff7f5;text-align:center;padding:28px">
+ <div style="font-size:2.8rem">⛔</div>
+ <h2 style="font-size:1.8rem;color:#a32319">PROGRAMIN SİSTEM TARAFINDAN DONDURULDU</h2>
+ <p id="paymentFreezeMessage" style="font-size:1.08rem;font-weight:750"></p>
+ <p style="font-weight:700">Bu kilit, yönetici tarafından tanımlanan ödeme gecikme kuralı nedeniyle sistem tarafından otomatik uygulanmıştır. Programın, kaldığın yer ve tüm ilerleme kayıtların korunarak dondurulmuştur.</p>
+ <p id="paymentFreezeUntil" style="font-weight:750;color:#8a4b00"></p>
+ <p>Çeşitli askıya alınmalarla karşılaşmamak için eğitim ödemenizi her ayın <strong>1’i ile 20’si</strong> arasında yapmanızı rica ediyoruz.</p>
 </section>
 
 <section id="reportLockPanel" class="panel" aria-live="polite" style="border:3px solid #b42318;background:#fff7f5;text-align:center;padding:28px">
@@ -323,6 +336,7 @@ try {
 }
 const ADMIN_UID='5pbxm0qkESVCQzLZCLEbT8hIi6A3';
 let currentUser=null, isAdmin=false, cloudTargetUid=null, cloudTargetEmail="", cloudSyncTimer=null, cloudApplying=false, programApproved=false, adminHasUnsavedChanges=false; let approvalUnsub=null, day30DueTimer=null, reportSubmittedAt=null, reportStatus='active', studentNoticeText='', lastNextProgramKey=null;
+let programPauseStartedAt=null, programPauseUntil=null, programPausedTotalMs=0, programStartedAtCloud=null, paymentDelayDays=0;
 const cloudStatus=(msg)=>{const el=$('firebaseStatusText');if(el)el.textContent=msg;};
 function cloudDoc(uid){return firestore.collection('accounts').doc(uid);}
 // Firestore disallows arrays nested inside other arrays; preserve app data using a tagged wrapper.
@@ -341,6 +355,8 @@ function decodeFirestoreArrays(value){
  return value;
 }
 function localDateISO(d=new Date()){const y=d.getFullYear(),m=String(d.getMonth()+1).padStart(2,'0'),day=String(d.getDate()).padStart(2,'0');return `${y}-${m}-${day}`;}
+function timestampDate(v){if(!v)return null;if(v instanceof Date)return v;if(typeof v.toDate==='function')return v.toDate();const d=new Date(v);return Number.isNaN(d.getTime())?null:d;}
+function isPaymentFreezeActive(now=new Date()){return !!(programPauseStartedAt&&programPauseUntil&&now<programPauseUntil);}
 function cloudSnapshot(){const fullName=(state.name||'').trim()||'Öğrenci';return {state,proofs,cfg,studentKey:activeStudentKey||'',name:fullName,fullName,email:cloudTargetEmail||(cloudTargetUid===currentUser?.uid?currentUser?.email||'':''),updatedAt:firebase.firestore.FieldValue.serverTimestamp(),updatedAtClient:new Date().toISOString()};}
 async function cloudSaveNow(){
  if(!currentUser||!firestore||!cloudTargetUid||cloudApplying)return;
@@ -364,14 +380,66 @@ function scheduleCloudSave(){
 function updateProgramGate(){
  const pending=!!currentUser&&!isAdmin&&programApproved!==true;
  const dueStatus=get30DayStatus();
- const reportLocked=!!currentUser&&!isAdmin&&programApproved===true&&!!dueStatus&&dueStatus.complete;
+ const frozen=!!currentUser&&!isAdmin&&programApproved===true&&isPaymentFreezeActive();
+ const reportLocked=!!currentUser&&!isAdmin&&programApproved===true&&!frozen&&!!dueStatus&&dueStatus.complete;
  document.body.classList.toggle('student-pending',pending);
+ document.body.classList.toggle('student-payment-frozen',frozen);
  document.body.classList.toggle('student-report-locked',reportLocked);
  const panel=$('studentWaitingPanel');
  if(panel)panel.setAttribute('aria-hidden',pending?'false':'true');
  if(typeof render30DayNotice==='function')render30DayNotice();
  if(typeof renderStudentNotice==='function')renderStudentNotice();
 }
+async function applyPaymentDelayFreeze(){
+ if(!requireAdminAction()||!firestore)return;
+ const studentUid=$('cloudAccounts')?.value||'';
+ if(!studentUid||studentUid===ADMIN_UID||cloudTargetUid!==studentUid){alert('Önce buluttaki öğrenci listesinden öğrenciyi seç, ardından “Seçili hesabı yükle” düğmesine bas.');return;}
+ const lateDays=Math.max(1,Math.min(365,Number($('freezeLateDays')?.value)||0));
+ const freezeMs=lateDays*7*86400000,now=new Date();
+ const wasActivePause=!!(programPauseStartedAt&&programPauseUntil&&now<programPauseUntil);
+ let priorPaused=programPausedTotalMs||0;
+ const totalLateDays=(wasActivePause?(paymentDelayDays||0):0)+lateDays;
+ let pauseStart=programPauseStartedAt,pauseUntil=programPauseUntil;
+ if(pauseStart&&pauseUntil&&now>=pauseUntil){priorPaused+=Math.max(0,pauseUntil.getTime()-pauseStart.getTime());pauseStart=null;pauseUntil=null;}
+ const base=(pauseUntil&&pauseUntil>now)?pauseUntil:now;
+ if(!pauseStart)pauseStart=now;
+ pauseUntil=new Date(base.getTime()+freezeMs);
+ if(!confirm(`${(state.name||'Seçili öğrenci')} için ödeme ${lateDays} gün gecikmiş kabul edilecek. Sistemsel dondurma süresi ${lateDays*7} gün (${lateDays} hafta) olacak. Öğrencinin ilerlemesi korunacak ve program ${fmt(pauseUntil.toISOString())} tarihinde otomatik açılacak. Uygulansın mı?`))return;
+ try{
+  await cloudDoc(studentUid).set({
+   programPauseStartedAt:firebase.firestore.Timestamp.fromDate(pauseStart),
+   programPauseUntil:firebase.firestore.Timestamp.fromDate(pauseUntil),
+   programPausedTotalMs:priorPaused,paymentDelayDays:totalLateDays,
+   paymentFreezeAppliedAt:firebase.firestore.FieldValue.serverTimestamp(),
+   paymentFreezeAppliedBy:currentUser.uid
+  },{merge:true});
+  programPauseStartedAt=pauseStart;programPauseUntil=pauseUntil;programPausedTotalMs=priorPaused;paymentDelayDays=totalLateDays;
+  updateProgramGate();
+  const status=$('paymentFreezeAdminStatus');
+  if(status)status.textContent=`${lateDays} gün gecikme karşılığında ${lateDays*7} gün dondurma uygulandı. Otomatik açılış: ${fmt(pauseUntil.toISOString())}.`;
+  alert(`Program sistemsel olarak ${lateDays*7} gün donduruldu. Öğrencinin ilerlemesi korundu.`);
+ }catch(e){alert('Dondurma uygulanamadı: '+(e.code||e.message));}
+}
+async function resumePaymentFreeze(){
+ if(!requireAdminAction()||!firestore)return;
+ const studentUid=$('cloudAccounts')?.value||'';
+ if(!studentUid||studentUid===ADMIN_UID||cloudTargetUid!==studentUid){alert('Önce dondurulacak öğrencinin hesabını yükle.');return;}
+ if(!programPauseStartedAt||!programPauseUntil||programPauseUntil<=new Date()){alert('Seçili öğrencide aktif ödeme dondurması bulunmuyor.');return;}
+ if(!confirm('Öğrencinin program dondurması şimdi kaldırılsın mı? Geçen dondurma süresi aktif program süresine eklenerek kaldığı yerden devam edecek.'))return;
+ const now=new Date(),elapsed=Math.max(0,now.getTime()-programPauseStartedAt.getTime()),total=(programPausedTotalMs||0)+elapsed;
+ try{
+  await cloudDoc(studentUid).set({
+   programPauseStartedAt:null,programPauseUntil:null,programPausedTotalMs:total,
+   paymentFreezeResumedAt:firebase.firestore.FieldValue.serverTimestamp(),
+   paymentFreezeResumedBy:currentUser.uid
+  },{merge:true});
+  programPauseStartedAt=null;programPauseUntil=null;programPausedTotalMs=total;paymentDelayDays=0;
+  updateProgramGate();
+  const status=$('paymentFreezeAdminStatus');if(status)status.textContent='Dondurma yönetici tarafından kaldırıldı. Öğrenci kaldığı yerden devam edebilir.';
+  alert('Dondurma kaldırıldı. Program süresi, dondurulan günler kadar uzatılarak devam ediyor.');
+ }catch(e){alert('Dondurma kaldırılamadı: '+(e.code||e.message));}
+}
+
 async function setStudentProgramApproval(approved){
  if(!isAdmin||!currentUser||currentUser.uid!==ADMIN_UID||!firestore){alert('Bu işlem yalnızca yönetici tarafından yapılabilir.');return;}
  const studentUid=$('cloudAccounts')?.value||'';
@@ -381,7 +449,7 @@ async function setStudentProgramApproval(approved){
  try{
   if(cloudSyncTimer){clearTimeout(cloudSyncTimer);cloudSyncTimer=null;}
   const approvalNow=new Date();
-  if(approved){state.startDate=localDateISO(approvalNow);$('startDate').value=state.startDate;renderStudent();}
+  if(approved){state.startDate=localDateISO(approvalNow);programStartedAtCloud=approvalNow;$('startDate').value=state.startDate;renderStudent();}
   const saved=await cloudSaveNow();
   if(saved===false)throw new Error('Öğrenci ayarları buluta kaydedilemedi. Onay verilmedi; bağlantıyı kontrol edip tekrar dene.');
   const due=new Date(approvalNow.getTime()+30*24*60*60*1000);
@@ -389,6 +457,10 @@ async function setStudentProgramApproval(approved){
    programApproved:!!approved,
    programStartedAt:approved?firebase.firestore.Timestamp.fromDate(approvalNow):null,
    reportDueAt:approved?firebase.firestore.Timestamp.fromDate(due):null,
+   programPauseStartedAt:approved?null:firebase.firestore.FieldValue.delete(),
+   programPauseUntil:approved?null:firebase.firestore.FieldValue.delete(),
+   programPausedTotalMs:approved?0:firebase.firestore.FieldValue.delete(),
+   paymentDelayDays:approved?0:firebase.firestore.FieldValue.delete(),
    reportSentAt:approved?null:firebase.firestore.FieldValue.delete(),
    approvalUpdatedAt:firebase.firestore.FieldValue.serverTimestamp(),
    approvalUpdatedBy:currentUser.uid
@@ -403,12 +475,17 @@ async function setStudentProgramApproval(approved){
 async function cloudLoad(uid){
  const snap=await cloudDoc(uid).get();
  if(!snap.exists){
-  cloudTargetUid=uid;cloudTargetEmail=uid===currentUser?.uid?currentUser?.email||'':'';programApproved=false;reportSubmittedAt=null;reportStatus='active';studentNoticeText='';updateProgramGate();
+  cloudTargetUid=uid;cloudTargetEmail=uid===currentUser?.uid?currentUser?.email||'':'';programApproved=false;reportSubmittedAt=null;reportStatus='active';studentNoticeText='';programStartedAtCloud=null;programPauseStartedAt=null;programPauseUntil=null;programPausedTotalMs=0;paymentDelayDays=0;updateProgramGate();
   // İlk giriş yapan öğrenciye bu cihazda açık kalmış başka bir hesabın verisini taşımayız.
   if(uid!==ADMIN_UID){state=normState(null);proofs=normProofs(null);cfg=defaultConfig();activeStudentKey='';localStorage.setItem(K_STATE,JSON.stringify(state));localStorage.setItem(K_PROOF,JSON.stringify(proofs));localStorage.setItem(K_CFG,JSON.stringify(cfg));localStorage.removeItem('satranc_active_student_key_v1');renderStudent();renderProofs();}
   cloudStatus('Yeni bulut kaydı hazırlanıyor…');await cloudSaveNow();return false;
  }
- const raw=snap.data(),d={...raw,state:decodeFirestoreArrays(raw.state),cfg:decodeFirestoreArrays(raw.cfg),proofs:decodeFirestoreArrays(raw.proofs)};programApproved=d.programApproved===true;cloudTargetEmail=d.email||'';reportSubmittedAt=d.reportSubmittedAt||null;reportStatus=d.reportStatus||'active';studentNoticeText=d.studentNotice||'';lastNextProgramKey=d.nextProgramStartedAt?.toMillis?.()||d.nextProgramStartedAt?.seconds||null;cloudApplying=true;
+ const raw=snap.data(),d={...raw,state:decodeFirestoreArrays(raw.state),cfg:decodeFirestoreArrays(raw.cfg),proofs:decodeFirestoreArrays(raw.proofs)};programApproved=d.programApproved===true;cloudTargetEmail=d.email||'';reportSubmittedAt=d.reportSubmittedAt||null;reportStatus=d.reportStatus||'active';studentNoticeText=d.studentNotice||'';
+ programStartedAtCloud=timestampDate(d.programStartedAt);
+ programPauseStartedAt=timestampDate(d.programPauseStartedAt);
+ programPauseUntil=timestampDate(d.programPauseUntil);
+ programPausedTotalMs=Number(d.programPausedTotalMs)||0;paymentDelayDays=Number(d.paymentDelayDays)||0;
+ lastNextProgramKey=d.nextProgramStartedAt?.toMillis?.()||d.nextProgramStartedAt?.seconds||null;cloudApplying=true;
  try{
   if(d.cfg&&typeof d.cfg==='object'){cfg=d.cfg;localStorage.setItem(K_CFG,JSON.stringify(cfg));}
   if(d.state&&typeof d.state==='object'){state=normState(d.state);if(!state.name&&d.fullName)state.name=d.fullName;localStorage.setItem(K_STATE,JSON.stringify(state));}else if(d.fullName){state.name=d.fullName;localStorage.setItem(K_STATE,JSON.stringify(state));}
@@ -470,7 +547,12 @@ async function handleAuthUser(user){
    const d=doc.exists?doc.data():{};
    const nextKey=d.nextProgramStartedAt?.toMillis?.()||d.nextProgramStartedAt?.seconds||null;
    if(nextKey&&nextKey!==lastNextProgramKey){lastNextProgramKey=nextKey;cloudLoad(user.uid).then(()=>updateProgramGate()).catch(err=>console.error('Yeni program yüklenemedi:',err));return;}
-   programApproved=d.programApproved===true;reportSubmittedAt=d.reportSubmittedAt||null;reportStatus=d.reportStatus||'active';studentNoticeText=d.studentNotice||'';updateProgramGate();
+   programApproved=d.programApproved===true;reportSubmittedAt=d.reportSubmittedAt||null;reportStatus=d.reportStatus||'active';studentNoticeText=d.studentNotice||'';
+    programStartedAtCloud=timestampDate(d.programStartedAt);
+    programPauseStartedAt=timestampDate(d.programPauseStartedAt);
+    programPauseUntil=timestampDate(d.programPauseUntil);
+    programPausedTotalMs=Number(d.programPausedTotalMs)||0;paymentDelayDays=Number(d.paymentDelayDays)||0;
+    updateProgramGate();
   },err=>{console.error('Onay durumu dinlenemedi:',err);programApproved=false;updateProgramGate();});}
   if(isAdmin)await refreshCloudAccounts();
   updateProgramGate();
@@ -703,20 +785,38 @@ function makeReport(){
 }
 function get30DayStatus(){
  if(!programApproved||!state.startDate)return null;
- const start=new Date(state.startDate+'T00:00:00');
+ const start=programStartedAtCloud||new Date(state.startDate+'T00:00:00');
  if(Number.isNaN(start.getTime()))return null;
- const due=new Date(start);due.setDate(due.getDate()+30);
  const now=new Date();
- return {start,due,complete:now>=due,daysLeft:Math.max(0,Math.ceil((due-now)/86400000))};
+ const currentPauseMs=programPauseStartedAt&&programPauseUntil
+   ?Math.max(0,Math.min(now.getTime(),programPauseUntil.getTime())-programPauseStartedAt.getTime()):0;
+ const due=new Date(start.getTime()+30*86400000+Math.max(0,programPausedTotalMs)+currentPauseMs);
+ const paused=isPaymentFreezeActive(now);
+ return {start,due,paused,pauseUntil:programPauseUntil,complete:!paused&&now>=due,daysLeft:Math.max(0,Math.ceil((due-now)/86400000))};
+}
+function renderPaymentFreezeNotice(){
+ const panel=$('paymentFreezePanel'),msg=$('paymentFreezeMessage'),until=$('paymentFreezeUntil');
+ const active=!!currentUser&&!isAdmin&&programApproved&&isPaymentFreezeActive();
+ if(panel)panel.hidden=!active;
+ if(active){
+  const duration=Math.max(1,Math.ceil((programPauseUntil-programPauseStartedAt)/86400000));
+  const lateDays=Math.max(1,paymentDelayDays||Math.round(duration/7));
+  if(msg)msg.textContent=`Eğitim ödemeniz ${lateDays} gün geciktiği için sistemsel olarak programınız ${lateDays} hafta (${lateDays*7} gün) dondurulmuştur. Geciken her gün için programınız 1 hafta uzatılır.`;
+  if(until)until.textContent=`Programınız ${fmt(programPauseUntil.toISOString())} tarihinde otomatik olarak yeniden açılacaktır. Kaldığın yerden devam edeceksin.`;
+ }
 }
 function render30DayNotice(){
  const panel=$('day30Panel'),lockPanel=$('reportLockPanel'),content=$('reportLockContent');
  if(day30DueTimer){clearTimeout(day30DueTimer);day30DueTimer=null;}
  const status=get30DayStatus();
- const show=!!status&&status.complete&&!isAdmin;
+ renderPaymentFreezeNotice();
+ const show=!!status&&status.complete&&!isAdmin&&!status.paused;
  if(panel)panel.hidden=true;
  if(lockPanel)lockPanel.hidden=!show;
- if(status&&!status.complete){
+ if(status&&status.paused&&programPauseUntil){
+  const delay=programPauseUntil.getTime()-Date.now()+1000;
+  if(delay>0&&delay<2147480000)day30DueTimer=setTimeout(()=>{updateProgramGate();},delay);
+ }else if(status&&!status.complete){
   const delay=status.due.getTime()-Date.now()+1000;
   if(delay>0&&delay<2147480000)day30DueTimer=setTimeout(()=>{updateProgramGate();},delay);
  }
@@ -781,7 +881,7 @@ async function startNextProgramAfterReview(){
    proofs:encodeFirestoreArrays(proofs),
    config:encodeFirestoreArrays(cfg)
   };
-  state=normState(null);state.name=fullName;state.startDate=localDateISO(new Date());
+  state=normState(null);state.name=fullName;state.startDate=localDateISO(new Date());programStartedAtCloud=new Date();programPauseStartedAt=null;programPauseUntil=null;programPausedTotalMs=0;
   proofs=normProofs(null);activeStudentKey='';
   const payload=cloudSnapshot();
   const clean=JSON.parse(JSON.stringify(payload));
@@ -792,8 +892,9 @@ async function startNextProgramAfterReview(){
    name:fullName,fullName,email:cloudTargetEmail,
    studentKey:'',
    programApproved:true,
-   programStartedAt:firebase.firestore.Timestamp.fromDate(new Date()),
-   reportDueAt:firebase.firestore.Timestamp.fromDate(new Date(Date.now()+30*86400000)),
+   programStartedAt:firebase.firestore.Timestamp.fromDate(programStartedAtCloud||new Date()),
+   programPauseStartedAt:null,programPauseUntil:null,programPausedTotalMs:0,paymentDelayDays:0,
+   reportDueAt:firebase.firestore.Timestamp.fromDate(new Date((programStartedAtCloud||new Date()).getTime()+30*86400000)),
    reportStatus:'active',reportSubmittedAt:firebase.firestore.FieldValue.delete(),
    reportSubmittedBy:firebase.firestore.FieldValue.delete(),
    studentNotice:'🎉 Öğretmenin 30 günlük raporunu kontrol etti ve yeni çalışma programını hazırladı. Yeni programın bugün başladı. Başarılar!',
@@ -801,7 +902,7 @@ async function startNextProgramAfterReview(){
    approvalUpdatedAt:firebase.firestore.FieldValue.serverTimestamp(),
    approvalUpdatedBy:currentUser.uid
   },{merge:true});
-  programApproved=true;reportSubmittedAt=null;reportStatus='active';
+  programApproved=true;reportSubmittedAt=null;reportStatus='active';programPauseStartedAt=null;programPauseUntil=null;programPausedTotalMs=0;paymentDelayDays=0;
   studentNoticeText='🎉 Öğretmenin 30 günlük raporunu kontrol etti ve yeni çalışma programını hazırladı. Yeni programın bugün başladı. Başarılar!';
   renderStudent();renderProofs();updateProgramGate();await refreshCloudAccounts();
   cloudStatus('Rapor kontrol edildi. Eski dönem saklandı ve yeni program öğrenci için açıldı.');
@@ -889,6 +990,14 @@ function renderAdmin(){
  const T=(path,val,label,type,extra)=>`<label class="small">${label}<input type="${type==='number'?'number':'text'}" data-path="${path}" data-type="${type||'text'}" value="${esc(val)}" ${extra||''} class="full"></label>`;
  const TA=(path,val,label,type,rows)=>`<label class="small">${label}<textarea data-path="${path}" data-type="${type||'text'}" rows="${rows||3}" class="full">${esc(type==='lines'?val.join('\n'):val)}</textarea></label>`;
  let h=`<div class="controls"><strong>Yönetici görünümü:</strong><button type="button" class="secondary" data-act="openAllDetails">Tüm bölümleri aç</button><button type="button" class="secondary" data-act="closeAllDetails">Tüm bölümleri kapat</button></div><div class="controls" style="margin-top:10px"><strong>Düzenlenen hafta:</strong>${[0,1,2,3].map(i=>`<button type="button" class="${i===aw?'':'secondary'}" data-act="admWeek" data-i="${i}">${i+1}. Hafta</button><button type="button" class="${cfg.weekAccess[i]?'gold':'danger'}" data-act="toggleWeek" data-i="${i}">${i+1}. hafta ${cfg.weekAccess[i]?'açık':'kilitli'}</button>`).join('')}<button type="button" data-act="unlockAllWeeks">Tüm haftaları aç</button><button type="button" class="danger" data-act="lockAllWeeks">Tüm haftaları kilitle</button></div>`;
+ h+=`<details class="sec" open style="border:2px solid #b42318;background:#fffafa"><summary>💳 Ödeme gecikmesi ve öğrenci programını dondurma</summary>
+   <p><strong>Öğrenci bazlı sistemsel kural:</strong> Ödeme geciken her 1 gün için program 7 gün (1 hafta) dondurulur. Öğrencinin görevleri, bulmaca ilerlemesi ve kaldığı yer silinmez. Süre dolduğunda program otomatik açılır ve 30 günlük aktif eğitim süresi kaldığı yerden devam eder.</p>
+   <p class="small">İşlem yapmadan önce üstteki “Buluttaki öğrenci hesapları” alanından öğrenciyi seçip “Seçili hesabı yükle” düğmesine bas. Bu bölüm yalnızca yüklenmiş öğrenci hesabına uygulanır.</p>
+   <div class="controls"><label class="small">Ödeme kaç gün gecikti? <input id="freezeLateDays" type="number" min="1" max="365" value="1" style="width:120px"></label>
+   <button type="button" class="danger" data-act="applyPaymentFreeze">⛔ Gecikmeye göre programı dondur</button>
+   <button type="button" class="gold" data-act="resumePaymentFreeze">▶ Dondurmayı şimdi kaldır</button></div>
+   <div class="notice" style="margin-top:10px"><strong>Öğrenciye gösterilecek sistem uyarısı:</strong> “Eğitim ödemeniz X gün geciktiği için sistemsel olarak programınız X hafta dondurulmuştur. Geciken her gün için programınız 1 hafta uzatılır. Bu kilit sistem tarafından otomatik uygulanmıştır. Çeşitli askıya alınmalarla karşılaşmamak için ödemenizi her ayın 1’i ile 20’si arasında yapmanızı rica ediyoruz.”</div>
+   <p class="small" id="paymentFreezeAdminStatus">${isPaymentFreezeActive()?`AKTİF DONDURMA • Bitiş: ${fmt(programPauseUntil.toISOString())} • Gecikme: ${paymentDelayDays} gün`:'Aktif ödeme dondurması bulunmuyor.'}</p></details>`;
  h+=`<details class="sec" open><summary>📝 Sayfa metinleri ve genel kurallar</summary>${T('texts.title',cfg.texts.title,'Sayfa başlığı')}${T('texts.sub',cfg.texts.sub,'Alt başlık')}${TA('texts.notice',cfg.texts.notice,'Çalışma kuralı metni')}${T('texts.footer',cfg.texts.footer,'Alt bilgi')}${T('texts.teacherPhone',cfg.texts.teacherPhone,'Öğretmen WhatsApp numarası (ülke kodlu, örn. 905...)')}<div class="controls">${T('minGamesPerDay',cfg.minGamesPerDay,'Günlük en az oyun','number','data-min="0" max="20"')}${T('minScreenshots',cfg.minScreenshots,'Haftalık en az ekran görüntüsü','number','data-min="1" max="100"')}${T('minGameLinks',cfg.minGameLinks,'Haftalık en az oyun bağlantısı','number','data-min="1" max="100"')}</div></details>`;
  h+=`<details class="sec" open><summary>📅 ${aw+1}. Hafta başlığı ve odağı</summary>${T(P('title'),cw.title,'Hafta başlığı')}${TA(P('focus'),cw.focus,'Hafta açıklaması / amaç')}</details>`;
  h+=`<details class="sec" open><summary>🧩 ${aw+1}. Hafta bulmaca başlıkları ve günlük adetleri</summary><p class="small">Başlıkları burada bir kez tanımla. Tikli başlıklar öğrenciye atanır ve günlük çizelgede seçilebilir. Tiki kaldırırsan tüm günlerden de çıkar; yeniden tiklersen haftanın 7 gününe eklenir. Sonrasında gün gün tik kaldırarak sadece istediğin günlerde gösterebilirsin. Günlük adet bu listeden otomatik gelir.</p><div class="puzzle-grid">${cw.categories.map((c,i)=>`<div class="puzzle">${T(P(`categories.${i}.name`),c.name,'Başlık')}${T(P(`categories.${i}.desc`),c.desc||'','Açıklama')}${T(P(`categories.${i}.quota`),c.quota,'Günlük adet','number','data-min="0" max="500"')}<label class="small"><input type="checkbox" data-path="${P(`categories.${i}.assigned`)}" data-type="bool" ${c.assigned!==false?'checked':''}> Bu öğrenciye ata / listesinde göster</label></div>`).join('')}</div><div class="actions"><button type="button" data-act="addCat">+ Bulmaca başlığı ekle</button><button type="button" class="secondary" data-act="copyCats">Bu listeyi diğer haftalara kopyala</button></div><label class="small">Toplu başlık ekle (her satıra bir başlık; istersen Başlık | Açıklama | Günlük adet biçiminde yapıştır)<textarea id="bulkCats" rows="5" class="full" placeholder="Çatal | Bir hamlede iki hedefe saldır. | 5&#10;1 hamlede mat | Rakip şahı tek hamlede mat et. | 5"></textarea></label><div class="actions"><button type="button" data-act="bulkCats">Başlıkları ekle ve kaydet</button><button type="button" class="gold" data-act="saveCats">Bu haftanın başlık listesini kaydet</button></div><p id="catsSaveStatus" class="small" role="status">Kayıtlı başlık sayısı: ${cw.categories.length}. Başlıklar otomatik kaydedilir; düğmeyle ayrıca kaydı onaylayabilirsin.</p></details>`;
@@ -994,6 +1103,8 @@ document.addEventListener('click',async e=>{
   case 'toggleWeek':cfg.weekAccess[i]=!cfg.weekAccess[i];saveCfg();renderStudent();renderAdmin();break;
   case 'unlockAllWeeks':cfg.weekAccess=[true,true,true,true];saveCfg();renderStudent();renderAdmin();break;
   case 'lockAllWeeks':if(confirm('Öğrenciler dört haftanın tamamına erişemeyecek. Kilitlensin mi?')){cfg.weekAccess=[false,false,false,false];saveCfg();renderStudent();renderAdmin();}break;
+  case 'applyPaymentFreeze':await applyPaymentDelayFreeze();break;
+  case 'resumePaymentFreeze':await resumePaymentFreeze();break;
   case 'saveCurrentStudent':await saveCurrentStudent();renderStudentRoster();break;
   case 'newStudent':await createNewStudent();renderStudent();renderProofs();renderAdmin();break;
   case 'refreshRoster':renderStudentRoster();break;
