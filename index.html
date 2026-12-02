@@ -113,6 +113,25 @@ body.auth-ready main.wrap>section.student-view.student-view-active{display:block
  #backToTop:focus-visible{outline-color:#ffb547}
 }
 
+
+
+/* Salt okunur haftalık denetim ve ayrıntı pencereleri */
+.stat-action{display:block;width:100%;text-align:left;color:var(--ink);cursor:pointer;font:inherit}
+.stat-action:hover{border-color:#7da5f7;background:#e8f0ff}
+.stat-action strong{margin-top:3px}
+.detail-modal[hidden]{display:none!important}
+.detail-modal{position:fixed;inset:0;z-index:10000;background:#10233dcc;display:flex;align-items:center;justify-content:center;padding:16px}
+.detail-modal-card{background:#fff;border-radius:16px;width:min(900px,100%);max-height:88vh;overflow:auto;padding:18px;box-shadow:0 18px 60px #0004}
+.detail-modal-head{display:flex;justify-content:space-between;align-items:center;gap:12px;position:sticky;top:-18px;background:#fff;padding:4px 0 12px;border-bottom:1px solid var(--line);z-index:2}
+.detail-modal-head h2{margin:0}
+.audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:12px 0}
+.audit-item{border:1px solid var(--line);border-radius:11px;padding:11px;background:#f8fbff}
+.audit-done{color:#147d52;font-weight:750}.audit-missing{color:#b42318;font-weight:750}
+.audit-row{padding:9px 0;border-bottom:1px solid #edf1f7}
+.audit-row:last-child{border-bottom:0}
+.proof-preview{max-width:100%;max-height:220px;object-fit:contain;border-radius:8px;background:#edf2f8;margin-top:8px}
+@media(max-width:520px){.detail-modal{padding:7px}.detail-modal-card{padding:12px;max-height:94vh}.detail-modal-head{top:-12px}}
+
 </style>
 </head>
 <body>
@@ -235,9 +254,9 @@ body.auth-ready main.wrap>section.student-view.student-view-active{display:block
 </div>
 <div class="progress-row"><strong id="progressLabel">0% tamamlandı</strong><div class="progress"><span id="progressBar"></span></div></div>
 <div class="stats">
-<div class="stat"><span class="small">Görevler</span><strong id="taskStat">0 / 0</strong></div>
-<div class="stat"><span class="small">Oynanan oyun</span><strong id="gameStat">0</strong></div>
-<div class="stat"><span class="small">Bulmaca hedefi</span><strong id="puzzleStat">0 / 0</strong></div>
+<button type="button" class="stat stat-action" data-detail="tasks"><span class="small">Görev ayrıntıları ↗</span><strong id="taskStat">0 / 0</strong></button>
+<button type="button" class="stat stat-action" data-detail="games"><span class="small">Oynanan oyun ayrıntıları ↗</span><strong id="gameStat">0</strong></button>
+<button type="button" class="stat stat-action" data-detail="puzzles"><span class="small">Bulmaca ayrıntıları ↗</span><strong id="puzzleStat">0 / 0</strong></button>
 </div>
 </section>
 
@@ -249,7 +268,9 @@ body.auth-ready main.wrap>section.student-view.student-view-active{display:block
 <section class="panel student-view" data-student-view="weekly">
 <h2>🧩 Haftalık bulmaca hedefleri</h2>
 <p class="small" id="puzzleInstruction"></p>
-<div id="puzzleGrid" class="puzzle-grid"></div>
+<div class="week-tabs no-print" id="weeklyViewTabs" aria-label="Bulmaca haftası seçimi"></div>
+ <div id="weeklyReadOnlySummary"></div>
+ <div id="puzzleGrid" class="puzzle-grid"></div>
 </section>
 
 <section class="panel student-view" data-student-view="daily">
@@ -278,7 +299,9 @@ body.auth-ready main.wrap>section.student-view.student-view-active{display:block
 
 <section class="panel student-view" data-student-view="proofs">
  <h2>📸 Haftalık kanıt ve oyun bağlantıları</h2>
- <p class="notice" id="proofNotice"></p>
+ <div class="week-tabs no-print" id="proofViewTabs" aria-label="Kanıt haftası seçimi"></div>
+  <p class="notice" id="proofNotice"></p>
+  <div id="proofWeekAudit"></div>
  <div class="progress-row"><span class="proof-count" id="proofPuzzleCount"></span><span class="proof-count" id="proofGameCount"></span></div>
  <div class="controls" style="margin-top:12px"><label>Bulmaca ekran görüntüleri (birden fazla seçebilirsin) <input id="puzzleImages" type="file" accept="image/*" multiple></label><button id="addImages" type="button">Görselleri ekle</button></div>
  <p class="small">İpucu: Büyük görseller tarayıcı hafızasını doldurabilir; görseller otomatik olarak küçültülüp sıkıştırılır.</p>
@@ -298,6 +321,12 @@ body.auth-ready main.wrap>section.student-view.student-view-active{display:block
 <div class="actions no-print"><button id="adminLogin" class="secondary" type="button">🔐 Admin girişi</button></div>
 
 </main>
+<div id="readOnlyDetailModal" class="detail-modal" hidden role="dialog" aria-modal="true" aria-labelledby="detailModalTitle">
+ <div class="detail-modal-card">
+  <div class="detail-modal-head"><h2 id="detailModalTitle">Haftalık ayrıntı</h2><button type="button" class="secondary" id="closeDetailModal">Kapat ✕</button></div>
+  <div id="detailModalBody"></div>
+ </div>
+</div>
 <footer id="footerText"></footer>
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
@@ -694,8 +723,9 @@ function normState(x){
  return s;
 }
 function normProofs(x){const p={weeks:{}};if(x&&x.weeks)for(const k in x.weeks){const w=x.weeks[k]||{};p.weeks[k]={images:Array.isArray(w.images)?w.images:[],games:Array.isArray(w.games)?w.games:[]};}return p;}
-let cfg=loadCfg(),state,proofs,adminWeek=0,adminDay=0,activeStudentKey=localStorage.getItem('satranc_active_student_key_v1')||'',studentSaveTimer=null;
+let cfg=loadCfg(),state,proofs,adminWeek=0,adminDay=0,weeklyViewWeek=0,proofViewWeek=0,activeStudentKey=localStorage.getItem('satranc_active_student_key_v1')||'',studentSaveTimer=null;
 try{state=normState(JSON.parse(localStorage.getItem(K_STATE)||'null'));}catch(e){state=normState(null);}
+weeklyViewWeek=proofViewWeek=state.activeWeek;
 try{proofs=normProofs(JSON.parse(localStorage.getItem(K_PROOF)||'null'));}catch(e){proofs=normProofs(null);}
 const quotaErr='Tarayıcı hafızasına kaydedilemedi (hafıza dolmuş olabilir). Daha küçük/az görsel deneyin veya eski kanıtları silin.';
 function saveCfg(){try{localStorage.setItem(K_CFG,JSON.stringify(cfg));}catch(e){alert(quotaErr);return;}scheduleStudentSave();scheduleCloudSave();}
@@ -729,17 +759,82 @@ function dayHtml(wi,di){
  }
  return `<article class="day"><div class="day-head"><h3>${DAYS[di]}</h3><span class="tag">${planned} oyun hedefi</span></div>${taskRows}${puzRow}${puzBox}${sur}<div class="games"><label for="g-${di}"><strong>Oyun sayısı:</strong></label><input id="g-${di}" type="number" min="0" max="20" value="${Number(d.games)||0}" data-st="games" data-day="${di}"><span class="small">En az ${minG} oyun</span></div><label class="small" for="n-${di}">Kendi değerlendirmem (isteğe bağlı)</label><textarea id="n-${di}" data-st="note" data-day="${di}" rows="2" style="width:100%;margin-top:5px" placeholder="İstersen aklında kalan bir hamleyi veya sorunu yaz.">${esc(d.note||'')}</textarea></article>`;
 }
+
+function weekTabHtml(target,kind){
+ return [0,1,2,3].map(i=>`<button type="button" data-view-week="${i}" data-view-kind="${kind}" class="${i===target?'active':''}">${i+1}. Hafta</button>`).join('');
+}
+function rawProofWeek(wi){
+ const w=proofs?.weeks?.[String(wi)]||{};
+ return {images:Array.isArray(w.images)?w.images:[],games:Array.isArray(w.games)?w.games:[]};
+}
+function renderWeeklyReadOnly(){
+ const wi=weeklyViewWeek,w=state.weeks[wi],cw=CW(wi),box=$('weeklyReadOnlySummary');
+ $('weeklyViewTabs').innerHTML=weekTabHtml(wi,'weekly');
+ const taskRows=[],puzzleRows=[];
+ for(let di=0;di<7;di++){
+  const d=w.days[di],tasks=cw.dayTasks[di]||[];
+  tasks.forEach(t=>taskRows.push({day:DAYS[di],title:t.title,done:!!d.tasks[t.id],desc:t.desc||''}));
+  dayCats(wi,di).forEach(c=>{
+   const goal=quota(c),done=Math.min(goal,Number(d.puzzles[c.id])||0);
+   puzzleRows.push({day:DAYS[di],name:c.name,goal,done,missing:Math.max(0,goal-done)});
+  });
+ }
+ const doneTasks=taskRows.filter(x=>x.done).length,missingTasks=taskRows.length-doneTasks;
+ const games=w.days.reduce((n,d)=>n+(Number(d.games)||0),0);
+ const html=`<div class="audit-grid">
+  <div class="audit-item"><strong>Görevler</strong><div class="audit-done">${doneTasks} tamamlandı</div><div class="audit-missing">${missingTasks} eksik</div></div>
+  <div class="audit-item"><strong>Oynanan oyun</strong><div>${games} oyun kaydı</div><div class="small">Günlük dağılım aşağıda</div></div>
+  <div class="audit-item"><strong>Bulmacalar</strong><div>${puzzleRows.reduce((n,x)=>n+x.done,0)} / ${puzzleRows.reduce((n,x)=>n+x.goal,0)} tamamlandı</div><div class="audit-missing">${puzzleRows.reduce((n,x)=>n+x.missing,0)} eksik</div></div>
+ </div>
+ <details class="sec"><summary>Görev dökümü — ${doneTasks} / ${taskRows.length}</summary>${taskRows.map(x=>`<div class="audit-row"><strong>${x.day} · ${esc(x.title)}</strong><span class="${x.done?'audit-done':'audit-missing'}"> — ${x.done?'Yapıldı':'Yapılmadı'}</span>${x.desc?`<div class="small">${esc(x.desc)}</div>`:''}</div>`).join('')||'<p class="small">Bu hafta görev tanımlanmamış.</p>'}</details>
+ <details class="sec"><summary>Günlük oyun dökümü — toplam ${games}</summary>${w.days.map((d,i)=>`<div class="audit-row"><strong>${DAYS[i]}:</strong> ${Number(d.games)||0} oyun <span class="small">(hedef: ${Number(cw.plannedGames[i])||0})</span></div>`).join('')}</details>
+ <details class="sec"><summary>Bulmaca kategorileri ve eksikler</summary>${weekCats(wi).map(c=>{const goal=catWeeklyGoal(wi,c),done=Math.min(goal,sumCat(wi,c.id)),missing=Math.max(0,goal-done);return `<div class="audit-row"><strong>${esc(c.name)}</strong> — ${done}/${goal} <span class="${missing?'audit-missing':'audit-done'}">${missing?missing+' eksik':'Tamamlandı'}</span><div class="small">${esc(c.desc||'')}</div></div>`;}).join('')||'<p class="small">Kategori yok.</p>'}</details>`;
+ box.innerHTML=html;
+ $('puzzleGrid').innerHTML=weekCats(wi).map(c=>{const goal=catWeeklyGoal(wi,c),val=sumCat(wi,c.id),missing=Math.max(0,goal-val);return `<div class="puzzle"><label>${esc(c.name)} <span class="tag">Haftalık hedef: ${goal}</span></label><div class="small">${esc(c.desc||'')}</div><p><strong>${Math.min(val,goal)} / ${goal}</strong> tamamlandı</p><span class="${missing?'audit-missing':'audit-done'}">${missing?missing+' bulmaca eksik':'Hedef tamamlandı'}</span></div>`;}).join('')||'<p class="small">Bu hafta için bulmaca kategorisi tanımlı değil.</p>';
+}
+function renderProofAudit(){
+ const wi=proofViewWeek,p=rawProofWeek(wi),cats=weekCats(wi);
+ $('proofViewTabs').innerHTML=weekTabHtml(wi,'proof');
+ const goals=cats.map(c=>({name:c.name,goal:catWeeklyGoal(wi,c),count:p.images.filter(im=>(im.topic||'')===c.name).length}));
+ const valid=p.games.filter(validUrl).length,nonempty=p.games.filter(x=>String(x||'').trim()).length;
+ $('proofWeekAudit').innerHTML=`<div class="audit-grid">
+  <div class="audit-item"><strong>${wi+1}. hafta görselleri</strong><div>${p.images.length} görsel kayıtlı</div><div class="small">Konu etiketi ve zorluk bilgisi incelenebilir.</div></div>
+  <div class="audit-item"><strong>Oyun bağlantıları</strong><div>${valid} geçerli / ${nonempty} dolu</div><div class="small">Chess.com bağlantı biçimi kontrol edildi.</div></div>
+  <div class="audit-item"><strong>Haftalık kanıt hedefi</strong><div>${p.images.length}/${Math.max(1,Number(cfg.minScreenshots)||10)} görsel</div><div>${valid}/${Math.max(1,Number(cfg.minGameLinks)||4)} oyun</div></div>
+ </div>
+ <details class="sec" open><summary>Bulmaca kategorisi – kanıt uyumu</summary>
+ <p class="small">Uyum, görsele atanmış konu etiketi ile o haftanın kategori adı karşılaştırılarak gösterilir. Görselin içeriği otomatik olarak satranç bulmacası çözümünü doğrulamaz.</p>
+ ${goals.map(g=>`<div class="audit-row"><strong>${esc(g.name)}</strong> — hedef ${g.goal}, bu etiketle gönderilen görsel ${g.count} <span class="${g.count?'audit-done':'audit-missing'}">${g.count?'Etiketli kanıt var':'Etiketli kanıt yok'}</span></div>`).join('')||'<p class="small">Bu hafta kategori hedefi yok.</p>'}
+ </details>`;
+}
+function showReadOnlyDetail(type){
+ const wi=state.activeWeek,w=state.weeks[wi],cw=CW(wi);let title='',body='';
+ if(type==='tasks'){
+  title=`${wi+1}. Hafta — Görevlerin ayrıntısı`;
+  body=w.days.map((d,di)=>(cw.dayTasks[di]||[]).map(t=>`<div class="audit-row"><strong>${DAYS[di]} · ${esc(t.title)}</strong><span class="${d.tasks[t.id]?'audit-done':'audit-missing'}"> — ${d.tasks[t.id]?'Yapıldı':'Yapılmadı'}</span>${t.desc?`<div class="small">${esc(t.desc)}</div>`:''}</div>`).join('')).join('')||'<p>Görev bulunmuyor.</p>';
+ }else if(type==='games'){
+  title=`${wi+1}. Hafta — Oynanan oyunlar`;
+  body=w.days.map((d,di)=>`<div class="audit-row"><strong>${DAYS[di]}:</strong> ${Number(d.games)||0} oyun <span class="small">(hedef: ${Number(cw.plannedGames[di])||0})</span></div>`).join('');
+ }else{
+  title=`${wi+1}. Hafta — Bulmaca ayrıntısı`;
+  body=weekCats(wi).map(c=>{const goal=catWeeklyGoal(wi,c),done=Math.min(goal,sumCat(wi,c.id)),missing=Math.max(0,goal-done);return `<div class="audit-row"><strong>${esc(c.name)}</strong> — ${done}/${goal} <span class="${missing?'audit-missing':'audit-done'}">${missing?missing+' eksik':'Tamamlandı'}</span></div>`;}).join('');
+ }
+ $('detailModalTitle').textContent=title;$('detailModalBody').innerHTML=body;$('readOnlyDetailModal').hidden=false;
+}
+
 function renderStudent(){
  $('hTitle').textContent=cfg.texts.title;$('hSub').textContent=cfg.texts.sub;$('footerText').textContent=cfg.texts.footer;$('ruleText').textContent=cfg.texts.notice;
  $('studentName').value=state.name||'';$('studentName').readOnly=true;$('startDate').value=state.startDate||'';$('startDate').readOnly=true;const pi=$('programPeriodInfo');if(pi){const st=state.startDate?new Date(state.startDate+'T00:00:00'):null;const end=st?new Date(st.getTime()+30*86400000):null;pi.textContent=st?`Program ${state.startDate} tarihinde başladı. 30 günlük takip bitişi: ${localDateISO(end)}. Başlangıç tarihi öğretmen onayıyla belirlenir.`:'Program başlangıç tarihi öğretmen onay verdiğinde otomatik belirlenir. Program süresi 30 gündür.';}
  document.querySelectorAll('#weekTabs button').forEach(b=>{const ix=Number(b.dataset.week);b.classList.toggle('active',ix===state.activeWeek);b.disabled=!cfg.weekAccess[ix];b.title=cfg.weekAccess[ix]?'Haftayı aç':'Bu hafta yönetici tarafından kilitlendi';});
  if(!cfg.weekAccess[state.activeWeek]){const firstOpen=cfg.weekAccess.findIndex(Boolean);if(firstOpen>=0)state.activeWeek=firstOpen;}
+ if(!cfg.weekAccess[weeklyViewWeek])weeklyViewWeek=cfg.weekAccess.findIndex(Boolean);
+ if(!cfg.weekAccess[proofViewWeek])proofViewWeek=cfg.weekAccess.findIndex(Boolean);
  if(!cfg.weekAccess.some(Boolean)){ $('weekTitle').textContent='🔒 Program yönetici tarafından kilitlendi';$('weekFocus').textContent='Çalışma bölümlerine erişmek için öğretmenin haftaları açmalıdır.';$('puzzleInstruction').textContent='Program şu anda kilitli.';$('puzzleGrid').innerHTML='';$('dayGrid').innerHTML='<div class="notice">Bu programın tüm haftaları yönetici tarafından kilitlendi.</div>';$('progressLabel').textContent='Program kilitli';$('progressBar').style.width='0%';$('taskStat').textContent='—';$('gameStat').textContent='—';$('puzzleStat').textContent='—';render30DayNotice();return;}
  const wi=state.activeWeek,w=state.weeks[wi],cw=CW(wi);
  $('weekTitle').textContent=cw.title;$('weekFocus').textContent=cw.focus;
- const visibleCats=weekCats(wi);const weeklyTotal=visibleCats.reduce((s,c)=>s+catWeeklyGoal(wi,c),0);
- $('puzzleInstruction').textContent=`Seçtiğin günlerde toplam ${weeklyTotal} bulmaca hedeflenir. Günlük çizelgede yalnızca o güne atadığın başlıklar görünür.`;
- $('puzzleGrid').innerHTML=visibleCats.map(c=>{const goal=catWeeklyGoal(wi,c),val=sumCat(wi,c.id);return `<div class="puzzle"><label>${esc(c.name)} <span class="tag">Haftalık hedef: ${goal}</span></label><div class="small">${esc(c.desc||'')}</div><p><strong>${Math.min(val,goal)} / ${goal}</strong> tamamlandı</p></div>`;}).join('')||'<p class="small">Bu hafta için bulmaca kategorisi tanımlı değil.</p>';
+ const visibleCats=weekCats(weeklyViewWeek);const weeklyTotal=visibleCats.reduce((s,c)=>s+catWeeklyGoal(weeklyViewWeek,c),0);
+ $('puzzleInstruction').textContent=`${weeklyViewWeek+1}. hafta için toplam ${weeklyTotal} bulmaca hedeflenir. Yapılanlar ve eksikler aşağıda listelenir.`;
+ renderWeeklyReadOnly();
  $('dayGrid').innerHTML=DAYS.map((_,di)=>dayHtml(wi,di)).join('');
  $('studentReflection').value=w.studentReflection||'';$('teacherEvaluation').value=w.teacherEvaluation||'';
  let total=0,done=0,games=0,pDone=0,pGoal=0;
@@ -931,7 +1026,26 @@ function build30DayReportHtml(){
   sections.push(`<section>${weekHtml}</section>`);
  }
  const stats=`<div class="stats"><div><b>Görevler</b><strong>${doneTasks}/${totalTasks}</strong></div><div><b>Bulmacalar</b><strong>${donePuzzles}/${totalPuzzles}</strong></div><div><b>Oynanan oyun</b><strong>${totalGames}</strong></div><div><b>Ekran görüntüsü</b><strong>${totalImages}</strong></div><div><b>Geçerli oyun linki</b><strong>${totalValidGames}</strong></div></div>`;
- return `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>30 Günlük Satranç Çalışma Raporu</title><style>body{font:14px/1.5 Arial,sans-serif;color:#182536;margin:28px}h1,h2,h3{color:#17365d}h1{text-align:center}header{text-align:center;border-bottom:2px solid #d9a441;padding-bottom:14px}.meta,.proof-summary{background:#f3f6fa;padding:12px;border-radius:8px;margin:12px 0}.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:16px 0}.stats div{background:#f3f6fa;padding:10px;border-radius:8px;text-align:center}.stats strong{display:block;font-size:20px}.day{border:1px solid #d9e1ec;border-radius:8px;padding:10px;margin:10px 0;break-inside:avoid}.evidence{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.evidence figure{margin:0;break-inside:avoid;border:1px solid #d9e1ec;padding:6px}.evidence img{width:100%;max-height:240px;object-fit:contain}.evidence figcaption{font-size:11px}.day h3{margin:0}.day ul{margin-top:4px}.week{page-break-before:always}section{margin-bottom:25px}small{color:#596579}button{padding:12px 18px;font-weight:bold}@media print{body{margin:12mm}.no-print{display:none}.day{break-inside:avoid}}</style></head><body><header><h1>♟️ 30 GÜNLÜK SATRANÇ ÇALIŞMA RAPORU</h1><p><b>Öğrenci:</b> ${esc(name)} • <b>Program başlangıcı:</b> ${esc(start)} • <b>Rapor tarihi:</b> ${esc(made)}</p></header><div class="meta"><b>Rapor kapsamı:</b> Onay tarihinden itibaren 30 günlük program • Dört haftanın görev, bulmaca, oyun, kanıt ve değerlendirme kayıtları.</div>${stats}${sections.join('')}<p><b>Genel sonuç:</b> ${doneTasks}/${totalTasks} görev, ${donePuzzles}/${totalPuzzles} bulmaca hedefi, ${totalGames} oyun, ${totalImages} ekran görüntüsü ve ${totalValidGames} geçerli oyun bağlantısı kaydedildi.</p><div class="no-print"><button onclick="window.print()">PDF olarak yazdır / kaydet</button><p>Yazdırma penceresinde hedef olarak “PDF olarak kaydet” seçeneğini kullanın.</p></div></body></html>`;
+ return `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>30 Günlük Satranç Çalışma Raporu</title><style>body{font:14px/1.5 Arial,sans-serif;color:#182536;margin:28px}h1,h2,h3{color:#17365d}h1{text-align:center}header{text-align:center;border-bottom:2px solid #d9a441;padding-bottom:14px}.meta,.proof-summary{background:#f3f6fa;padding:12px;border-radius:8px;margin:12px 0}.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:16px 0}.stats div{background:#f3f6fa;padding:10px;border-radius:8px;text-align:center}.stats strong{display:block;font-size:20px}.day{border:1px solid #d9e1ec;border-radius:8px;padding:10px;margin:10px 0;break-inside:avoid}.evidence{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.evidence figure{margin:0;break-inside:avoid;border:1px solid #d9e1ec;padding:6px}.evidence img{width:100%;max-height:240px;object-fit:contain}.evidence figcaption{font-size:11px}.day h3{margin:0}.day ul{margin-top:4px}.week{page-break-before:always}section{margin-bottom:25px}small{color:#596579}button{padding:12px 18px;font-weight:bold}@media print{body{margin:12mm}.no-print{display:none}.day{break-inside:avoid}}
+
+/* Salt okunur haftalık denetim ve ayrıntı pencereleri */
+.stat-action{display:block;width:100%;text-align:left;color:var(--ink);cursor:pointer;font:inherit}
+.stat-action:hover{border-color:#7da5f7;background:#e8f0ff}
+.stat-action strong{margin-top:3px}
+.detail-modal[hidden]{display:none!important}
+.detail-modal{position:fixed;inset:0;z-index:10000;background:#10233dcc;display:flex;align-items:center;justify-content:center;padding:16px}
+.detail-modal-card{background:#fff;border-radius:16px;width:min(900px,100%);max-height:88vh;overflow:auto;padding:18px;box-shadow:0 18px 60px #0004}
+.detail-modal-head{display:flex;justify-content:space-between;align-items:center;gap:12px;position:sticky;top:-18px;background:#fff;padding:4px 0 12px;border-bottom:1px solid var(--line);z-index:2}
+.detail-modal-head h2{margin:0}
+.audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:12px 0}
+.audit-item{border:1px solid var(--line);border-radius:11px;padding:11px;background:#f8fbff}
+.audit-done{color:#147d52;font-weight:750}.audit-missing{color:#b42318;font-weight:750}
+.audit-row{padding:9px 0;border-bottom:1px solid #edf1f7}
+.audit-row:last-child{border-bottom:0}
+.proof-preview{max-width:100%;max-height:220px;object-fit:contain;border-radius:8px;background:#edf2f8;margin-top:8px}
+@media(max-width:520px){.detail-modal{padding:7px}.detail-modal-card{padding:12px;max-height:94vh}.detail-modal-head{top:-12px}}
+
+</style></head><body><header><h1>♟️ 30 GÜNLÜK SATRANÇ ÇALIŞMA RAPORU</h1><p><b>Öğrenci:</b> ${esc(name)} • <b>Program başlangıcı:</b> ${esc(start)} • <b>Rapor tarihi:</b> ${esc(made)}</p></header><div class="meta"><b>Rapor kapsamı:</b> Onay tarihinden itibaren 30 günlük program • Dört haftanın görev, bulmaca, oyun, kanıt ve değerlendirme kayıtları.</div>${stats}${sections.join('')}<p><b>Genel sonuç:</b> ${doneTasks}/${totalTasks} görev, ${donePuzzles}/${totalPuzzles} bulmaca hedefi, ${totalGames} oyun, ${totalImages} ekran görüntüsü ve ${totalValidGames} geçerli oyun bağlantısı kaydedildi.</p><div class="no-print"><button onclick="window.print()">PDF olarak yazdır / kaydet</button><p>Yazdırma penceresinde hedef olarak “PDF olarak kaydet” seçeneğini kullanın.</p></div></body></html>`;
 }
 function prepare30DayPdf(){
  const win=window.open('','_blank');
@@ -960,14 +1074,24 @@ function linksHtml(wi,admin){
 }
 function proofMissing(wi){const w=pw(wi),mi=Math.max(1,Number(cfg.minScreenshots)||10),mg=Math.max(1,Number(cfg.minGameLinks)||4),vg=w.games.filter(validUrl).length;return{w,mi,mg,vg,missingI:Math.max(0,mi-w.images.length),missingG:Math.max(0,mg-vg)};}
 function renderProofs(){
- const wi=state.activeWeek,p=proofMissing(wi);
- $('proofNotice').innerHTML=`WhatsApp raporunu açabilmek için bu hafta en az <strong>${p.mi} bulmaca ekran görüntüsü</strong> ve en az <strong>${p.mg} oynanmış oyun bağlantısı</strong> eklenmelidir. Her görsele bulmaca konusu ve zorluk seviyesi atanır. Dosyalar bu tarayıcıda saklanır.`;
- $('proofPuzzleCount').textContent=`${p.w.images.length} / ${p.mi} bulmaca görseli`;
- $('proofGameCount').textContent=`${p.vg} / ${p.mg} oyun bağlantısı`;
- $('proofImages').innerHTML=imgsHtml(wi);$('gameLinks').innerHTML=linksHtml(wi,false);
+ const wi=proofViewWeek,w=rawProofWeek(wi),mi=Math.max(1,Number(cfg.minScreenshots)||10),mg=Math.max(1,Number(cfg.minGameLinks)||4),vg=w.games.filter(validUrl).length;
+ $('proofNotice').innerHTML=`<strong>${wi+1}. hafta</strong> — Bu hafta için en az <strong>${mi} bulmaca ekran görüntüsü</strong> ve en az <strong>${mg} oynanmış oyun bağlantısı</strong> hedeflenir. Aşağıdaki kayıtlar yalnızca görüntülenir; burada yapılan inceleme kayıtları değiştirmez.`;
+ $('proofPuzzleCount').textContent=`${w.images.length} / ${mi} bulmaca görseli`;
+ $('proofGameCount').textContent=`${vg} / ${mg} oyun bağlantısı`;
+ $('proofImages').innerHTML=w.images.map((im,i)=>{
+  const tp=im.topic||'Genel taktik',df=im.difficulty||defaultDiff();
+  const topics=[...new Set([tp,...cfg.proofTopics])].map(x=>`<option ${x===tp?'selected':''}>${esc(x)}</option>`).join('');
+  return `<div class="proof-item"><strong>Bulmaca ${i+1}</strong><button type="button" class="danger" data-act="delImg" data-w="${wi}" data-i="${i}" style="float:right;padding:5px 8px">Sil</button>${im.src?`<img class="proof-preview" src="${im.src}" alt="${wi+1}. hafta bulmaca kanıtı">`:''}<label>Konu<select data-pf="topic" data-w="${wi}" data-i="${i}" class="full">${topics}</select></label><label>Zorluk<select data-pf="diff" data-w="${wi}" data-i="${i}" class="full">${diffOptions(df)}</select></label></div>`;
+ }).join('')||'<p class="small">Bu haftaya ait görsel kanıt yok.</p>';
+ const linkRows=Math.max(w.games.length,mg);
+ $('gameLinks').innerHTML=Array.from({length:linkRows},(_,i)=>{
+  const u=w.games[i]||'';
+  return `<div class="proof-item"><label><strong>Chess.com oyun bağlantısı ${i+1}</strong><input type="url" data-pf="link" data-w="${wi}" data-i="${i}" placeholder="https://www.chess.com/game/live/..." value="${esc(u)}" style="display:block;margin-top:6px;width:100%"></label><span class="small">${validUrl(u)?'Bağlantı biçimi uygun':(u?'Geçerli Chess.com oyun bağlantısı gir':'Bağlantı eklenmemiş')}</span></div>`;
+ }).join('');
+ renderProofAudit();
  const el=$('proofStatus');
- if(!p.missingI&&!p.missingG){el.className='status good';el.textContent='Haftalık kanıt koşulları tamamlandı. WhatsApp raporu açılabilir.';}
- else{el.className='status warn';el.textContent=`WhatsApp açılmadan önce eksikleri tamamla: ${p.missingI?p.missingI+' bulmaca ekran görüntüsü daha ':''}${p.missingI&&p.missingG?'ve ':''}${p.missingG?p.missingG+' geçerli oyun bağlantısı daha':''}.`;}
+ if(w.images.length>=mi&&vg>=mg){el.className='status good';el.textContent='Bu haftanın görsel ve oyun kanıtı sayısal hedefleri tamamlandı.';}
+ else{el.className='status warn';el.textContent=`Bu haftada ${Math.max(0,mi-w.images.length)} görsel ve ${Math.max(0,mg-vg)} geçerli oyun bağlantısı eksiği var.`;}
  if(!$('adminPanel').hidden)renderAdminProofs();
 }
 function compress(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=reject;reader.onload=()=>{const img=new Image();img.onerror=reject;img.onload=()=>{const sc=Math.min(1,1200/img.width,1200/img.height),cv=document.createElement('canvas');cv.width=Math.max(1,Math.round(img.width*sc));cv.height=Math.max(1,Math.round(img.height*sc));cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);resolve(cv.toDataURL('image/jpeg',.72));};img.src=reader.result;};reader.readAsDataURL(file);});}
@@ -1060,7 +1184,26 @@ async function arcSave(n){
 }
 function viewHtml(a,k){
  const c=a.config||{},st=a.state||{},pr=((a.proofs||{}).weeks)||{};
- let h=`<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arşiv — ${esc(a.name)}</title><style>body{font:15px/1.5 system-ui,Arial,sans-serif;background:#f3f6fa;color:#1e293b;margin:0;padding:20px}.b{max-width:1000px;margin:auto}.c{background:#fff;border:1px solid #d9e1ec;border-radius:12px;padding:14px;margin:0 0 14px}h1,h2,h3{color:#13243a;margin:.2em 0}table{border-collapse:collapse;width:100%}td,th{border:1px solid #d9e1ec;padding:5px 8px;text-align:left;font-size:.9rem}.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px}.g img{width:100%;max-height:150px;object-fit:contain;background:#e9eef5;border-radius:6px}button{background:#2459a9;color:#fff;border:0;border-radius:8px;padding:9px 14px;font-weight:700;cursor:pointer;margin-right:6px}.s{color:#64748b;font-size:.85rem}@media print{button{display:none}}</style></head><body><div class="b">`;
+ let h=`<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arşiv — ${esc(a.name)}</title><style>body{font:15px/1.5 system-ui,Arial,sans-serif;background:#f3f6fa;color:#1e293b;margin:0;padding:20px}.b{max-width:1000px;margin:auto}.c{background:#fff;border:1px solid #d9e1ec;border-radius:12px;padding:14px;margin:0 0 14px}h1,h2,h3{color:#13243a;margin:.2em 0}table{border-collapse:collapse;width:100%}td,th{border:1px solid #d9e1ec;padding:5px 8px;text-align:left;font-size:.9rem}.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px}.g img{width:100%;max-height:150px;object-fit:contain;background:#e9eef5;border-radius:6px}button{background:#2459a9;color:#fff;border:0;border-radius:8px;padding:9px 14px;font-weight:700;cursor:pointer;margin-right:6px}.s{color:#64748b;font-size:.85rem}@media print{button{display:none}}
+
+/* Salt okunur haftalık denetim ve ayrıntı pencereleri */
+.stat-action{display:block;width:100%;text-align:left;color:var(--ink);cursor:pointer;font:inherit}
+.stat-action:hover{border-color:#7da5f7;background:#e8f0ff}
+.stat-action strong{margin-top:3px}
+.detail-modal[hidden]{display:none!important}
+.detail-modal{position:fixed;inset:0;z-index:10000;background:#10233dcc;display:flex;align-items:center;justify-content:center;padding:16px}
+.detail-modal-card{background:#fff;border-radius:16px;width:min(900px,100%);max-height:88vh;overflow:auto;padding:18px;box-shadow:0 18px 60px #0004}
+.detail-modal-head{display:flex;justify-content:space-between;align-items:center;gap:12px;position:sticky;top:-18px;background:#fff;padding:4px 0 12px;border-bottom:1px solid var(--line);z-index:2}
+.detail-modal-head h2{margin:0}
+.audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:12px 0}
+.audit-item{border:1px solid var(--line);border-radius:11px;padding:11px;background:#f8fbff}
+.audit-done{color:#147d52;font-weight:750}.audit-missing{color:#b42318;font-weight:750}
+.audit-row{padding:9px 0;border-bottom:1px solid #edf1f7}
+.audit-row:last-child{border-bottom:0}
+.proof-preview{max-width:100%;max-height:220px;object-fit:contain;border-radius:8px;background:#edf2f8;margin-top:8px}
+@media(max-width:520px){.detail-modal{padding:7px}.detail-modal-card{padding:12px;max-height:94vh}.detail-modal-head{top:-12px}}
+
+</style></head><body><div class="b">`;
  h+=`<div class="c"><h1>♟️ Arşiv: ${esc(a.name)}</h1><p class="s">Kaydedilme: ${esc(fmt(a.savedAt))} • Program başlangıcı: ${esc(st.startDate||'—')} • Salt okunur inceleme</p><button onclick="if(window.opener&&!window.opener.closed&&window.opener.loadArchiveKey){window.opener.loadArchiveKey('${k}')}else{alert('Ana program sayfası açık değil.')}">Bu arşivi ana sayfaya yükle</button><button onclick="window.print()">Yazdır</button></div>`;
  (c.weeks||[]).forEach((cw,wi)=>{
   const w=(st.weeks||[])[wi];if(!w)return;
@@ -1092,8 +1235,12 @@ function adminLogin(){if(!currentUser||currentUser.uid!==ADMIN_UID||!isAdmin){al
 function requireAdminAction(){if(!currentUser||currentUser.uid!==ADMIN_UID||!isAdmin){$('adminPanel').hidden=true;alert('Bu işlem yalnızca yönetici hesabına açıktır.');return false;}return true;}
 function refreshAll(adm){saveCfg();renderStudent();renderProofs();if(adm)renderAdmin();}
 document.addEventListener('click',async e=>{
+ const vw=e.target.closest('[data-view-week]');
+ if(vw){const n=Number(vw.dataset.viewWeek);if(!cfg.weekAccess[n]){alert('Bu hafta yönetici tarafından kilitlenmiş.');return;}if(vw.dataset.viewKind==='weekly'){weeklyViewWeek=n;renderWeeklyReadOnly();}else{proofViewWeek=n;renderProofs();}return;}
+ const detail=e.target.closest('[data-detail]');if(detail){showReadOnlyDetail(detail.dataset.detail);return;}
+ if(e.target.closest('#closeDetailModal')||e.target.id==='readOnlyDetailModal'){$('readOnlyDetailModal').hidden=true;return;}
  const wb=e.target.closest('#weekTabs button[data-week]');
- if(wb){const targetWeek=Number(wb.dataset.week);if(!cfg.weekAccess[targetWeek]){alert('Bu hafta yönetici tarafından kilitlenmiş. Öğretmeninle görüş.');return;}state.activeWeek=targetWeek;saveState();renderStudent();renderProofs();return;}
+ if(wb){const targetWeek=Number(wb.dataset.week);if(!cfg.weekAccess[targetWeek]){alert('Bu hafta yönetici tarafından kilitlenmiş. Öğretmeninle görüş.');return;}state.activeWeek=targetWeek;weeklyViewWeek=targetWeek;proofViewWeek=targetWeek;saveState();renderStudent();renderProofs();return;}
  const b=e.target.closest('[data-act]');if(!b)return;
  const a=b.dataset.act,i=Number(b.dataset.i),cw=CW(adminWeek);
  if(b.closest('#adminPanel')&&!requireAdminAction())return;
@@ -1208,7 +1355,7 @@ $('teacherPlay').addEventListener('click',()=>{
 });
 $('printWeek').addEventListener('click',()=>{makeReport();window.print();});
 $('resetAll').addEventListener('click',async()=>{if(!requireAdminAction())return;if(!confirm('DİKKAT: Bu tarayıcıdaki tüm satranç uygulaması verileri, kanıt görselleri, oyun bağlantıları, ayarlar, öğrenci kayıtları ve arşivler kalıcı olarak silinecek. Önce arşiv/JSON yedeği aldın mı?'))return;if(!confirm('Son onay: Bu işlem geri alınamaz. Her şeyi silmek istiyor musun?'))return;try{localStorage.removeItem(K_STATE);localStorage.removeItem(K_PROOF);localStorage.removeItem(K_CFG);localStorage.removeItem('satranc_active_student_key_v1');const db=await idb();await new Promise((res,rej)=>{const tx=db.transaction('arch','readwrite');tx.objectStore('arch').clear();tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);});cfg=defaultConfig();state=normState(null);proofs=normProofs(null);activeStudentKey='';adminWeek=0;adminDay=0;$('adminPanel').hidden=true;renderStudent();renderProofs();alert('Uygulama verileri ve arşivler silindi. Sayfayı yeniden açtığında admin hesabını yeniden kurabilirsin.');}catch(err){alert('Bazı veriler silinemedi: '+err.message+' Tarayıcı izinlerini kontrol et.');}});
-$('addImages').addEventListener('click',async()=>{await addImages([...$('puzzleImages').files],state.activeWeek);$('puzzleImages').value='';});
+$('addImages').addEventListener('click',async()=>{await addImages([...$('puzzleImages').files],proofViewWeek);$('puzzleImages').value='';});
 $('adminLogin').addEventListener('click',adminLogin);
 $('saveAdminAll').addEventListener('click',async()=>{if(!requireAdminAction())return;const btn=$('saveAdminAll'),st=$('adminSaveStatus');btn.disabled=true;if(st)st.textContent='Tüm ayarlar ve seçili öğrencinin değişiklikleri buluta kaydediliyor…';try{saveCfg();saveState();saveProofs();if(activeStudentKey)await persistStudentNow();const ok=await cloudSaveNow();if(ok===false)throw new Error('Bulut kaydı başarısız. Firebase durum mesajını kontrol et.');adminHasUnsavedChanges=false;if(st)st.textContent='✓ Tüm değişiklikler kaydedildi.';alert('Yönetici ayarları ve seçili öğrenciye ait değişiklikler kaydedildi.');}catch(e){if(st)st.textContent='Kayıt başarısız: '+e.message;alert('Kayıt yapılamadı: '+e.message);}finally{btn.disabled=false;}});
 $('closeAdmin').addEventListener('click',async()=>{if(adminHasUnsavedChanges&&confirm('Kaydedilmemiş değişiklikler var. Şimdi kaydedilsin mi?')){await $('saveAdminAll').click();} $('adminPanel').hidden=true;});
